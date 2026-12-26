@@ -1,9 +1,16 @@
+import BLOG from '@/blog.config'
 import getAllPageIds from '@/lib/db/notion/getAllPageIds'
 import { filterCollectionViewData } from '@/lib/db/notion/filterCollectionViewData'
 import {
   adapterNotionBlockMap,
   normalizeNotionBlockType
 } from '@/lib/utils/notion.util'
+
+// The compatibility fixtures below use view_1, independent of the site's view.
+jest.mock('@/blog.config', () => ({
+  ...jest.requireActual('@/blog.config'),
+  NOTION_INDEX: 0
+}))
 
 jest.mock('p-limit', () => ({
   __esModule: true,
@@ -35,6 +42,26 @@ const { formatNotionBlock } = require('@/lib/db/notion/getPostBlocks')
 const { getPageTableOfContents } = require('@/lib/db/notion/getPageTableOfContents')
 
 describe('Notion data format compatibility', () => {
+  it('uses the second table when the first view is a grouped gallery', () => {
+    const index = jest.replaceProperty(BLOG, 'NOTION_INDEX', 1)
+    try {
+      const pageIds = getAllPageIds(
+        {
+          collection_1: {
+            gallery: { collection_group_results: { blockIds: [] } },
+            table: { collection_group_results: { blockIds: ['post', 'menu'] } }
+          }
+        },
+        'collection_1',
+        {},
+        ['gallery', 'table']
+      )
+      expect(pageIds).toEqual(['post', 'menu'])
+    } finally {
+      index.restore()
+    }
+  })
+
   it('unwraps nested block values returned by newer Notion payloads', () => {
     const blockMap = {
       block: {
