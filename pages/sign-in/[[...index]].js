@@ -1,6 +1,7 @@
 import BLOG from '@/blog.config'
 import { siteConfig } from '@/lib/config'
-import { getGlobalData } from '@/lib/db/getSiteData'
+import { fetchGlobalAllData } from '@/lib/db/SiteDataApi'
+import { prunePagePropsForRoute } from '@/lib/db/pagePropsPruner'
 // import { getGlobalData } from '@/lib/db/getSiteData'
 import { DynamicLayout } from '@/themes/theme'
 
@@ -18,9 +19,10 @@ export async function getStaticProps(req) {
   const { locale } = req
 
   const from = 'SignIn'
-  const props = await getGlobalData({ from, locale })
+  const props = await fetchGlobalAllData({ from, locale })
 
   delete props.allPages
+  prunePagePropsForRoute(props, { route: 'sign-in' })
   return {
     props,
     revalidate: process.env.EXPORT

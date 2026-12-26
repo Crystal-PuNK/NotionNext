@@ -1,6 +1,7 @@
 import BLOG from '@/blog.config'
 import { siteConfig } from '@/lib/config'
-import { getGlobalData } from '@/lib/db/getSiteData'
+import { fetchGlobalAllData } from '@/lib/db/SiteDataApi'
+import { prunePagePropsForRoute } from '@/lib/db/pagePropsPruner'
 import { DynamicLayout } from '@/themes/theme'
 import { useRouter } from 'next/router'
 
@@ -19,8 +20,9 @@ export async function getStaticProps(req) {
   const { locale } = req
 
   const from = 'tag-index-props'
-  const props = await getGlobalData({ from, locale })
+  const props = await fetchGlobalAllData({ from, locale })
   delete props.allPages
+  prunePagePropsForRoute(props, { route: 'tag-index' })
   return {
     props,
     revalidate: process.env.EXPORT

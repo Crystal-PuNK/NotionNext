@@ -1,119 +1,196 @@
 import BLOG, { LAYOUT_MAPPINGS } from '@/blog.config'
-import * as ThemeComponents from '@theme-components'
 import getConfig from 'next/config'
-import dynamic from 'next/dynamic'
 import { useRouter } from 'next/router'
 import { getQueryParam, getQueryVariable, isBrowser } from '../lib/utils'
+import { getLayoutLoading } from './themeLoading'
+import {
+  EmptyBaseLayout,
+  EmptyPageLayout,
+  REGISTERED_THEMES,
+  THEME_BASE_LOADERS,
+  THEME_CONFIG_LOADERS,
+  THEME_INDEX_LOADERS,
+  THEME_PAGE_LOADERS,
+  getResolvedThemeConfigSync,
+  setResolvedThemeConfig
+} from './themeRegistry'
 
-// 在next.config.js中扫描所有主题
-export const { THEMES = [] } = getConfig()?.publicRuntimeConfig || {}
+export { getLayoutLoading, REGISTERED_THEMES }
+
+const runtimeThemes = getConfig()?.publicRuntimeConfig?.THEMES
+export const THEMES =
+  Array.isArray(runtimeThemes) && runtimeThemes.length > 0
+    ? runtimeThemes
+    : REGISTERED_THEMES
+
+let domFixTimer = null
+
+const resolveValidThemeName = themeValue => {
+  if (!themeValue || typeof themeValue !== 'string') return null
+  const firstTheme = themeValue.split(',')[0].trim().toLowerCase()
+  if (!firstTheme) return null
+  if (THEMES.includes(firstTheme) && THEME_BASE_LOADERS[firstTheme]) {
+    return firstTheme
+  }
+  return null
+}
+
+const normalizeThemeName = themeValue => {
+  const defaultTheme = String(BLOG.THEME || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase()
+  const safeDefault = THEME_BASE_LOADERS[defaultTheme]
+    ? defaultTheme
+    : THEME_BASE_LOADERS.example
+      ? 'example'
+      : REGISTERED_THEMES[0]
+
+  return resolveValidThemeName(themeValue) || safeDefault
+}
 
 /**
- * 获取主题配置
+ * 统一判定当前环境是否允许通过 URL ?theme= 覆盖站点主题。
+ * 商业矩阵模式（NEXT_PUBLIC_SITE_MODE 非空）或 THEME_SWITCH 未开启时一律拒绝。
+ */
+export const isThemeQueryAllowed = notionConfig => {
+  const envVal = process.env.NEXT_PUBLIC_THEME_SWITCH
+  const themeSwitchCfg =
+    envVal !== undefined && envVal !== null && envVal !== ''
+      ? envVal
+      : (notionConfig?.THEME_SWITCH ?? BLOG.THEME_SWITCH ?? false)
+  return (
+    (themeSwitchCfg === true || themeSwitchCfg === 'true') &&
+    !process.env.NEXT_PUBLIC_SITE_MODE
+  )
+}
+
+/**
+ * 统一解析最终生效主题：
+ * 允许时合法 URL ?theme= > NOTION_CONFIG.THEME > fallbackTheme > BLOG.THEME
+ */
+export const resolveActiveTheme = ({
+  asPath,
+  notionConfig,
+  fallbackTheme
+} = {}) => {
+  if (isThemeQueryAllowed(notionConfig)) {
+    const queryTheme = resolveValidThemeName(getQueryParam(asPath, 'theme'))
+    if (queryTheme) {
+      return queryTheme
+    }
+  }
+  return normalizeThemeName(notionConfig?.THEME || fallbackTheme || BLOG.THEME)
+}
+
+const scheduleFixThemeDOM = (delay = 120) => {
+  if (!isBrowser) return
+  if (domFixTimer) {
+    clearTimeout(domFixTimer)
+  }
+  domFixTimer = setTimeout(() => {
+    fixThemeDOM()
+    domFixTimer = null
+  }, delay)
+}
+
+/**
+ * 同步读取已被当前主题 chunk 预加载缓存的 THEME_CONFIG
+ */
+export const getThemeConfigSync = themeQuery => {
+  const themeName = normalizeThemeName(themeQuery)
+  return getResolvedThemeConfigSync(themeName)
+}
+
+/**
+ * 获取主题配置（优先读同步缓存，未命中则通过静态注册表按需异步加载）
  * @param {string} themeQuery - 主题查询参数（支持多个主题用逗号分隔）
  * @returns {Promise<object>} 主题配置对象
  */
 export const getThemeConfig = async themeQuery => {
-  // 如果 themeQuery 存在且不等于默认主题，处理多主题情况
-  if (typeof themeQuery === 'string' && themeQuery.trim()) {
-    // 取 themeQuery 中第一个主题（以逗号为分隔符）
-    const themeName = themeQuery.split(',')[0].trim()
+  const themeName = normalizeThemeName(themeQuery)
+  const cached = getResolvedThemeConfigSync(themeName)
+  if (cached) {
+    return cached
+  }
 
-    // 如果 themeQuery 不等于当前默认主题，则加载指定主题的配置
-    if (themeName !== BLOG.THEME) {
-      try {
-        // 动态导入主题配置
-        const THEME_CONFIG = await import(`@/themes/${themeName}`)
-          .then(m => m.THEME_CONFIG)
-          .catch(err => {
-            console.error(`Failed to load theme ${themeName}:`, err)
-            return null // 主题加载失败时返回 null 或者其他默认值
-          })
-
-        // 如果主题配置加载成功，返回配置
-        if (THEME_CONFIG) {
-          return THEME_CONFIG
-        } else {
-          // 如果加载失败，返回默认主题配置
-          console.warn(
-            `Loading ${themeName} failed. Falling back to default theme.`
-          )
-          return ThemeComponents?.THEME_CONFIG
-        }
-      } catch (error) {
-        // 如果 import 过程中出现异常，返回默认主题配置
-        console.error(
-          `Error loading theme configuration for ${themeName}:`,
-          error
-        )
-        return ThemeComponents?.THEME_CONFIG
+  const loadConfig = async name => {
+    const loader = THEME_CONFIG_LOADERS[name]
+    if (!loader) return null
+    try {
+      const mod = await loader()
+      const cfg = mod?.default || mod || null
+      if (cfg && typeof cfg === 'object') {
+        setResolvedThemeConfig(name, cfg)
+        return cfg
       }
+      return null
+    } catch (err) {
+      console.error(`Failed to load theme config "${name}":`, err)
+      return null
     }
   }
 
-  // 如果没有 themeQuery 或 themeQuery 与默认主题相同，返回默认主题配置
-  return ThemeComponents?.THEME_CONFIG
-}
-
-/**
- * 加载全局布局
- * @param {*} theme
- * @returns
- */
-export const getBaseLayoutByTheme = theme => {
-  const LayoutBase = ThemeComponents['LayoutBase']
-  const isDefaultTheme = !theme || theme === BLOG.THEME
-  if (!isDefaultTheme) {
-    return dynamic(
-      () => import(`@/themes/${theme}`).then(m => m['LayoutBase']),
-      { ssr: true }
-    )
+  let cfg = await loadConfig(themeName)
+  if (cfg) {
+    return cfg
   }
 
-  return LayoutBase
+  const fallback = normalizeThemeName(BLOG.THEME)
+  if (fallback !== themeName) {
+    cfg = getResolvedThemeConfigSync(fallback) || (await loadConfig(fallback))
+    if (cfg) {
+      console.warn(
+        `[theme] "${themeName}" config unavailable, using fallback "${fallback}".`
+      )
+      return cfg
+    }
+  }
+
+  console.warn('[theme] No theme configuration could be loaded, using empty config.')
+  return {}
 }
 
 /**
- * 动态获取布局
+ * 获取全局基础布局（从模块顶层静态注册表直接返回，确保 SSR preloadAll() 生效）
+ * @param {string} theme
+ */
+export const getBaseLayoutByTheme = theme => {
+  const normalizedTheme = normalizeThemeName(theme)
+  return THEME_BASE_LOADERS[normalizedTheme] || EmptyBaseLayout
+}
+
+/**
+ * 动态获取布局（保持 SSR 真直出与客户端按需分包）
  * @param {*} props
  */
 export const DynamicLayout = props => {
-  const { theme, layoutName } = props
-  const SelectedLayout = useLayoutByTheme({ layoutName, theme })
-  return <SelectedLayout {...props} />
+  const { theme, layoutName, NOTION_CONFIG } = props
+  const SelectedLayout = useLayoutByTheme({
+    layoutName,
+    theme,
+    notionConfig: NOTION_CONFIG
+  })
+  return <SelectedLayout {...props} __layoutName={layoutName} />
 }
 
 /**
- * 加载主题文件
- * @param {*} layoutName
- * @param {*} theme
- * @returns
+ * 按当前激活主题从静态注册表返回对应的 Loadable 页面组件
  */
-export const useLayoutByTheme = ({ layoutName, theme }) => {
-  // const layoutName = getLayoutNameByPath(router.pathname, router.asPath)
-  const LayoutComponents =
-    ThemeComponents[layoutName] || ThemeComponents.LayoutSlug
-
+export const useLayoutByTheme = ({ layoutName, theme, notionConfig }) => {
   const router = useRouter()
-  const themeQuery = getQueryParam(router?.asPath, 'theme') || theme
-  const isDefaultTheme = !themeQuery || themeQuery === BLOG.THEME
+  const resolvedTheme = resolveActiveTheme({
+    asPath: router?.asPath,
+    notionConfig,
+    fallbackTheme: theme
+  })
 
-  // 加载非当前默认主题
-  if (!isDefaultTheme) {
-    const loadThemeComponents = componentsSource => {
-      const components =
-        componentsSource[layoutName] || componentsSource.LayoutSlug
-      setTimeout(fixThemeDOM, 500)
-      return components
-    }
-    return dynamic(
-      () => import(`@/themes/${themeQuery}`).then(m => loadThemeComponents(m)),
-      { ssr: true }
-    )
+  scheduleFixThemeDOM(resolvedTheme === normalizeThemeName(BLOG.THEME) ? 80 : 240)
+
+  if (layoutName === 'LayoutIndex' && THEME_INDEX_LOADERS[resolvedTheme]) {
+    return THEME_INDEX_LOADERS[resolvedTheme]
   }
-
-  setTimeout(fixThemeDOM, 100)
-  return LayoutComponents
+  return THEME_PAGE_LOADERS[resolvedTheme] || EmptyPageLayout
 }
 
 /**
@@ -123,7 +200,6 @@ export const useLayoutByTheme = ({ layoutName, theme }) => {
  */
 const getLayoutNameByPath = path => {
   const layoutName = LAYOUT_MAPPINGS[path] || 'LayoutSlug'
-  //   console.log('path-layout',path,layoutName)
   return layoutName
 }
 
@@ -178,9 +254,14 @@ export const initDarkMode = (updateDarkMode, defaultDarkMode) => {
   }
 
   updateDarkMode(newDarkMode)
-  document
-    .getElementsByTagName('html')[0]
-    .setAttribute('class', newDarkMode ? 'dark' : 'light')
+  const htmlElement = document.getElementsByTagName('html')[0]
+  if (htmlElement) {
+    const mode = newDarkMode ? 'dark' : 'light'
+    htmlElement.classList?.remove(newDarkMode ? 'light' : 'dark')
+    htmlElement.classList?.add(mode)
+    htmlElement.style.colorScheme = mode
+  }
+  return newDarkMode
 }
 
 /**

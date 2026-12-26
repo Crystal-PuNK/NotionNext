@@ -1,6 +1,7 @@
 import BLOG from '@/blog.config'
 import { siteConfig } from '@/lib/config'
-import { getGlobalData } from '@/lib/db/getSiteData'
+import { cleanPostSummaries, fetchGlobalAllData } from '@/lib/db/SiteDataApi'
+import { prunePagePropsForRoute } from '@/lib/db/pagePropsPruner'
 import { DynamicLayout } from '@/themes/theme'
 
 /**
@@ -16,7 +17,7 @@ export default function Category(props) {
 
 export async function getStaticProps({ params: { category, page } }) {
   const from = 'category-page-props'
-  let props = await getGlobalData({ from })
+  let props = await fetchGlobalAllData({ from })
 
   // 过滤状态类型
   props.posts = props.allPages
@@ -31,10 +32,12 @@ export async function getStaticProps({ params: { category, page } }) {
     POSTS_PER_PAGE * page
   )
 
+  props.posts = cleanPostSummaries(props.posts)
   delete props.allPages
   props.page = page
 
   props = { ...props, category, page }
+  prunePagePropsForRoute(props, { route: 'category' })
 
   return {
     props,
@@ -49,8 +52,12 @@ export async function getStaticProps({ params: { category, page } }) {
 }
 
 export async function getStaticPaths() {
+  const siteMode = String(process.env.NEXT_PUBLIC_SITE_MODE || '').toLowerCase()
+  if (siteMode === 'seo' || siteMode === 'starter') {
+    return { paths: [], fallback: false }
+  }
   const from = 'category-paths'
-  const { categoryOptions, allPages, NOTION_CONFIG } = await getGlobalData({
+  const { categoryOptions, allPages, NOTION_CONFIG } = await fetchGlobalAllData({
     from
   })
   const paths = []
