@@ -26,14 +26,17 @@ describe('generateSitemapXml', () => {
       allPages: [
         {
           slug: '/hello-world',
+          status: 'Published',
           publishDay: '2026-02-20'
         },
         {
           slug: 'https://external.com/landing',
+          status: 'Published',
           publishDay: '2026-02-20'
         },
         {
           slug: 'https://example.com/internal/page',
+          status: 'Published',
           publishDay: 'invalid-date'
         }
       ]
@@ -49,5 +52,25 @@ describe('generateSitemapXml', () => {
     expect(xml).not.toContain('Invalid Date')
 
     writeSpy.mockRestore()
+  })
+
+  it('lists only published routes in the static sitemap', () => {
+    const writeSpy = jest.spyOn(fs, 'writeFileSync').mockImplementation(() => {})
+    try {
+      generateSitemapXml({
+        NOTION_CONFIG: { LINK: 'https://example.com' },
+        allPages: [
+          { slug: 'article/listed', status: 'Published' },
+          { slug: 'article/hidden', status: 'Invisible' },
+          { slug: 'article/draft', status: 'Draft' },
+          { slug: 'article/unset' }
+        ]
+      })
+      const xml = writeSpy.mock.calls[0][1]
+      expect(xml).toContain('/article/listed')
+      expect(xml).not.toMatch(/article\/(hidden|draft|unset)/)
+    } finally {
+      writeSpy.mockRestore()
+    }
   })
 })
